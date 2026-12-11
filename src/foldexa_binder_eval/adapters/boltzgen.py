@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..pairing import match_confidence, match_refold
+
 __all__ = ["BoltzGenRun", "read_boltzgen_metrics", "BOLTZGEN_TO_FOLDEXA"]
 
 
@@ -111,28 +113,24 @@ def discover_boltzgen_run(
         if p.suffix.lower() in _STRUCTURE_SUFFIXES and "refold" not in p.name.lower()
     )
 
-    refolds: dict[str, Path] = {}
+    # Pair on the exact (job, sample) key, never on substrings: "design_1" is
+    # a substring of "design_10". Ambiguity raises instead of letting the
+    # directory walk order decide.
     refold_root = Path(refold_dir) if refold_dir else root
-    for path in refold_root.rglob("*"):
-        if path.suffix.lower() not in _STRUCTURE_SUFFIXES:
-            continue
-        name = path.stem
-        if refold_dir is None and "refold" not in name.lower():
-            continue
-        key = name.lower().replace("refold_", "").replace("_refold", "")
-        refolds[key] = path
-        refolds.setdefault(name, path)
-
+    refold_candidates = sorted(
+        p
+        for p in refold_root.rglob("*")
+        if refold_dir is not None or "refold" in p.name.lower()
+    )
+    refolds: dict[str, Path] = {}
     confidences: dict[str, list[Path]] = {}
     for design in designs:
-        stem = design.stem
-        hits = [
-            p
-            for p in design.parent.iterdir()
-            if p.suffix.lower() in {".json", ".npz"} and stem in p.stem
-        ]
+        refold = match_refold(design, refold_candidates)
+        if refold is not None:
+            refolds[design.stem] = refold
+        hits = match_confidence(design, design.parent.iterdir())
         if hits:
-            confidences[stem] = sorted(hits)
+            confidences[design.stem] = hits
 
     metrics = None
     try:
