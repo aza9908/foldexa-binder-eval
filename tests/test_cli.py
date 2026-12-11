@@ -200,3 +200,92 @@ def test_unknown_profile_is_reported(runner, tmp_path, two_chain_pdb):
         main, ["score", str(structure), "-b", "B", "-t", "A", "-p", "nope"]
     )
     assert result.exit_code != 0
+
+
+# ----------------------------------------------------------------------
+# batch: candidates that cannot be scored
+# ----------------------------------------------------------------------
+def _batch_args(designs, out, *extra):
+    return [
+        "batch", str(designs), "--pattern", "*.pdb",
+        "-b", "B", "-t", "A", "--profile", "screen",
+        "--no-sc", "--out", str(out), *extra,
+    ]
+
+
+def test_batch_exits_2_and_reports_errors(runner, tmp_path, two_chain_pdb):
+    designs = tmp_path / "designs"
+    designs.mkdir()
+    shutil.copy(two_chain_pdb, designs / "design_0.pdb")
+    (designs / "design_broken.pdb").write_text("not a structure\n")
+
+    out = tmp_path / "campaign"
+    result = runner.invoke(main, _batch_args(designs, out))
+    assert result.exit_code == 2, result.output
+    assert "could not be scored" in result.output
+
+    payload = json.loads(out.with_suffix(".json").read_text())
+    assert [d["design_id"] for d in payload["designs"]] == ["design_0"]
+    assert len(payload["errors"]) == 1
+    assert payload["errors"][0]["file"].endswith("design_broken.pdb")
+    assert payload["errors"][0]["error"]
+
+    page = out.with_suffix(".html").read_text()
+    assert "design_broken.pdb" in page
+    assert "could not be scored" in page
+
+
+def test_batch_without_errors_has_empty_error_list(runner, tmp_path, two_chain_pdb):
+    designs = tmp_path / "designs"
+    designs.mkdir()
+    shutil.copy(two_chain_pdb, designs / "design_0.pdb")
+
+    out = tmp_path / "campaign"
+    result = runner.invoke(main, _batch_args(designs, out))
+    assert result.exit_code == 0, result.output
+    assert json.loads(out.with_suffix(".json").read_text())["errors"] == []
+
+
+def test_batch_exits_2_when_nothing_could_be_scored(runner, tmp_path):
+    designs = tmp_path / "designs"
+    designs.mkdir()
+    (designs / "design_broken.pdb").write_text("not a structure\n")
+
+    result = runner.invoke(main, _batch_args(designs, tmp_path / "campaign"))
+    assert result.exit_code == 2
+    assert "No candidate could be scored" in result.output
+    assert "design_broken.pdb" in result.output
+
+
+def test_batch_fail_fast_exits_2(runner, tmp_path, two_chain_pdb):
+    designs = tmp_path / "designs"
+    designs.mkdir()
+    (designs / "design_broken.pdb").write_text("not a structure\n")
+    shutil.copy(two_chain_pdb, designs / "design_ok.pdb")
+
+    result = runner.invoke(main, _batch_args(designs, tmp_path / "campaign", "--fail-fast"))
+    assert result.exit_code == 2
+    assert "design_broken.pdb" in result.output
+
+
+def test_batch_records_ambiguous_refold_as_error(runner, tmp_path, two_chain_pdb):
+    designs = tmp_path / "designs"
+    refolds = tmp_path / "refolds"
+    designs.mkdir()
+    refolds.mkdir()
+    shutil.copy(two_chain_pdb, designs / "design_1.pdb")
+    shutil.copy(two_chain_pdb, refolds / "design_1.pdb")
+    shutil.copy(two_chain_pdb, refolds / "design_1_refold.pdb")
+
+    out = tmp_path / "campaign"
+    result = runner.invoke(main, _batch_args(designs, out, "--refold-dir", str(refolds)))
+    assert result.exit_code == 2
+    assert "more than one refold" in result.output
+
+
+def test_score_failure_exit_code_is_still_1(runner, tmp_path, two_chain_pdb):
+    """score keeps its contract: 0 on PASS, 1 otherwise."""
+    structure = tmp_path / "design_model_0.pdb"
+    shutil.copy(two_chain_pdb, structure)
+    result = runner.invoke(main, ["score", str(structure), "-b", "B", "-t", "A", "--no-sc"])
+    assert result.exit_code == 1

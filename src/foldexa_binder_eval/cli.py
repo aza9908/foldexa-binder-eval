@@ -26,6 +26,16 @@ def main() -> None:
     """
 
 
+# Exit status of `batch` when at least one candidate could not be scored.
+# Distinct from 1 so a wrapper can tell "a design failed the gate" apart from
+# "the run is incomplete".
+BATCH_ERROR_EXIT = 2
+
+
+class _BatchError(click.ClickException):
+    exit_code = BATCH_ERROR_EXIT
+
+
 # ----------------------------------------------------------------------
 # File pairing lives in pairing.py; these names are kept for callers and tests.
 _job_key = job_key
@@ -155,7 +165,11 @@ def batch(
     no_sc: bool,
     fail_fast: bool,
 ) -> None:
-    """Score every candidate in DIRECTORY and write a ranked report."""
+    """Score every candidate in DIRECTORY and write a ranked report.
+
+    Exits 2 when any candidate could not be scored (the errors are listed in
+    the output and in the JSON and HTML reports), otherwise 0.
+    """
     prof = load_profile(profile)
     candidates = sorted(directory.glob(pattern))
     if not candidates:
@@ -188,11 +202,12 @@ def batch(
                 )
             except Exception as exc:  # noqa: BLE001 - report and continue
                 if fail_fast:
-                    raise click.ClickException(f"{path.name}: {exc}") from exc
+                    raise _BatchError(f"{path.name}: {exc}") from exc
                 errors.append((path, str(exc)))
 
     if not evaluations:
-        raise click.ClickException("No candidate could be scored.")
+        detail = "".join(f"\n  {path.name}: {message}" for path, message in errors)
+        raise _BatchError(f"No candidate could be scored.{detail}")
 
     passing = [e for e in evaluations if e.verdict == "PASS"]
     click.echo("")
@@ -210,8 +225,14 @@ def batch(
 
     click.echo("")
     click.echo(f"wrote {write_csv(evaluations, out.with_suffix('.csv'))}")
-    click.echo(f"wrote {write_json(evaluations, out.with_suffix('.json'), prof)}")
-    click.echo(f"wrote {write_html(evaluations, out.with_suffix('.html'), prof)}")
+    report_errors = [{"file": str(path), "error": message} for path, message in errors]
+    json_path = write_json(evaluations, out.with_suffix(".json"), prof, errors=report_errors)
+    click.echo(f"wrote {json_path}")
+    html_path = write_html(evaluations, out.with_suffix(".html"), prof, errors=report_errors)
+    click.echo(f"wrote {html_path}")
+
+    if errors:
+        sys.exit(BATCH_ERROR_EXIT)
 
 
 # ----------------------------------------------------------------------

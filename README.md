@@ -123,8 +123,13 @@ foldexa-binder-eval batch designs/ \
 ```
 
 That writes `campaign.csv`, `campaign.json` and a standalone
-`campaign.html`. The command exits non-zero when a candidate fails, so it
-drops into CI or a Makefile without extra glue.
+`campaign.html`. `batch` exits 2 when any candidate could not be scored
+(unreadable structure, ambiguous confidence or refold files); those
+candidates are listed under `errors` in the JSON and in the HTML report.
+Candidates that are scored but fail the gate show up as FAIL in the report
+and do not change the exit status. `score` exits 1 when its single
+candidate does not pass, so it drops into CI or a Makefile without extra
+glue.
 
 Inspect what is being applied:
 
