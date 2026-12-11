@@ -7,6 +7,11 @@ This directory is searched **first**, so dropping a file named
 `thresholds.<name>.yaml` here either adds a new profile or shadows a shipped
 one of the same name, without reinstalling.
 
+A file that shadows a shipped profile prints a warning on every command that
+loads it, `profiles` marks it, and the JSON report records it under
+`profile.shadows` next to `profile.path`, so the substitution is never
+silent. A `config/` directory in the current working directory counts too.
+
 ```yaml
 # config/thresholds.house.yaml
 extends: default

@@ -113,3 +113,69 @@ def test_circular_extends_is_detected(tmp_path):
     b.write_text(yaml.safe_dump({"extends": str(a), "thresholds": {}}))
     with pytest.raises(ValueError, match="Circular"):
         load_profile(a)
+
+
+# ----------------------------------------------------------------------
+# provenance: where a profile came from, and what it shadows
+# ----------------------------------------------------------------------
+def test_as_dict_records_path_and_lineage():
+    from foldexa_binder_eval.thresholds import PACKAGE_PROFILE_DIR
+
+    data = load_profile("nanobody").as_dict()
+    assert data["path"] == str(PACKAGE_PROFILE_DIR / "thresholds.nanobody.yaml")
+    assert data["lineage"] == ["default"]
+    assert data["shadows"] is None
+
+
+def test_shipped_profile_loads_without_a_shadow_warning():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert load_profile("default").shadows is None
+
+
+def _write_local_default(directory):
+    config = directory / "config"
+    config.mkdir()
+    local = config / "thresholds.default.yaml"
+    local.write_text(yaml.safe_dump({"name": "default", "thresholds": {"ipsae": 0.9}}))
+    return local
+
+
+def test_cwd_config_shadowing_a_shipped_profile_warns(tmp_path, monkeypatch):
+    from foldexa_binder_eval.thresholds import PACKAGE_PROFILE_DIR, ProfileShadowWarning
+
+    local = _write_local_default(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.warns(ProfileShadowWarning, match="shadows the shipped profile"):
+        profile = load_profile("default")
+    assert profile.path.resolve() == local.resolve()
+    assert profile.shadows == PACKAGE_PROFILE_DIR / "thresholds.default.yaml"
+    assert profile.as_dict()["shadows"] == str(profile.shadows)
+    assert profile.thresholds["ipsae"] == 0.9
+
+
+def test_explicit_path_does_not_warn(tmp_path):
+    import warnings
+
+    local = _write_local_default(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert load_profile(local).shadows is None
+
+
+def test_cli_prints_the_shadow_warning(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from foldexa_binder_eval.cli import main
+
+    _write_local_default(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["metrics", "-p", "default"])
+    assert result.exit_code == 0, result.output
+    assert "shadows the shipped profile" in result.stderr
+
+    listing = CliRunner().invoke(main, ["profiles"])
+    assert "shadows the shipped" in listing.output

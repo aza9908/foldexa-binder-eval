@@ -199,3 +199,19 @@ def test_html_is_standalone_and_escaped(evaluation, tmp_path):
     assert "prefers-color-scheme" in html
     assert evaluation.design_id in html
     assert "<script" not in html.lower()
+
+
+def test_reports_record_tool_version_and_profile_provenance(evaluation, tmp_path):
+    from foldexa_binder_eval import __version__
+
+    profile = load_profile("nanobody")
+    payload = json.loads(write_json([evaluation], tmp_path / "out.json", profile).read_text())
+    assert payload["tool"] == {"name": "foldexa-binder-eval", "version": __version__}
+    assert payload["profile"]["path"] == str(profile.path)
+    assert payload["profile"]["lineage"] == ["default"]
+    assert payload["errors"] == []
+
+    page = write_html([evaluation], tmp_path / "out.html", profile).read_text()
+    assert f"foldexa-binder-eval {__version__}" in page
+    assert str(profile.path) in page
+    assert "extends default" in page
