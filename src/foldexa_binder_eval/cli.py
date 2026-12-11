@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from pathlib import Path
 
 import click
@@ -11,7 +12,13 @@ from . import __version__
 from .metrics import METRICS, TIERS, evaluate_candidate
 from .pairing import AmbiguousMatchError, job_key, match_confidence, match_refold
 from .report import render_table, write_csv, write_html, write_json
-from .thresholds import builtin_profiles, load_profile
+from .thresholds import (
+    ProfileShadowWarning,
+    ThresholdProfile,
+    builtin_profiles,
+    load_profile,
+    shipped_profile_shadowed_by,
+)
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -24,6 +31,21 @@ def main() -> None:
     and structure-derived interface and developability metrics into one
     pass/fail decision.
     """
+
+
+def _load_profile(spec: str) -> ThresholdProfile:
+    """load_profile, with a shadowed shipped profile reported on stderr."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ProfileShadowWarning)
+        prof = load_profile(spec)
+    for warning in caught:
+        if issubclass(warning.category, ProfileShadowWarning):
+            click.secho(f"warning: {warning.message}", fg="yellow", err=True)
+        else:
+            warnings.warn_explicit(
+                warning.message, warning.category, warning.filename, warning.lineno
+            )
+    return prof
 
 
 # Exit status of `batch` when at least one candidate could not be scored.
@@ -99,7 +121,7 @@ def score(
 
     STRUCTURE is the predicted complex (.pdb / .cif).
     """
-    prof = load_profile(profile)
+    prof = _load_profile(profile)
     try:
         conf_paths = _auto_confidence(structure, confidence)
     except AmbiguousMatchError as exc:
@@ -170,7 +192,7 @@ def batch(
     Exits 2 when any candidate could not be scored (the errors are listed in
     the output and in the JSON and HTML reports), otherwise 0.
     """
-    prof = load_profile(profile)
+    prof = _load_profile(profile)
     candidates = sorted(directory.glob(pattern))
     if not candidates:
         raise click.ClickException(
@@ -244,9 +266,15 @@ def list_profiles() -> None:
         click.echo("No profiles found.")
         return
     for name, path in found.items():
-        prof = load_profile(path)
+        with warnings.catch_warnings():
+            # Shadowing is shown per line below, not as a warning per parent.
+            warnings.simplefilter("ignore", ProfileShadowWarning)
+            prof = load_profile(path)
         active = len(prof.active())
         click.echo(f"  {name:<12} {active:>2}/12 gated   {path}")
+        shipped = shipped_profile_shadowed_by(name, path)
+        if shipped is not None:
+            click.secho(f"               shadows the shipped {shipped}", fg="yellow")
         if prof.description:
             first = " ".join(prof.description.split())
             click.echo(f"               {first[:110]}")
@@ -256,7 +284,7 @@ def list_profiles() -> None:
 @click.option("--profile", "-p", default="default", show_default=True)
 def describe_metrics(profile: str) -> None:
     """Describe the twelve metrics and the active thresholds."""
-    prof = load_profile(profile)
+    prof = _load_profile(profile)
     for tier in TIERS:
         click.echo("")
         click.secho(f"  {tier.upper()}", bold=True)

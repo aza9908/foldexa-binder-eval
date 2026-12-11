@@ -8,6 +8,7 @@ project-specific file only has to state what it changes.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,9 @@ __all__ = [
     "load_profile",
     "builtin_profiles",
     "PACKAGE_PROFILE_DIR",
+    "ProfileShadowWarning",
     "search_dirs",
+    "shipped_profile_shadowed_by",
 ]
 
 # Profiles shipped with the package (installed with the wheel).
@@ -50,6 +53,10 @@ def search_dirs() -> list[Path]:
     return seen
 
 
+class ProfileShadowWarning(UserWarning):
+    """A local ``config/`` file is used in place of a shipped profile."""
+
+
 @dataclass
 class ThresholdProfile:
     name: str
@@ -61,6 +68,7 @@ class ThresholdProfile:
     description: str = ""
     path: Path | None = None
     lineage: list[str] = field(default_factory=list)
+    shadows: Path | None = None
 
     def active(self) -> dict[str, float]:
         return {k: v for k, v in self.thresholds.items() if v is not None}
@@ -74,6 +82,9 @@ class ThresholdProfile:
             "rmsd_align_on": self.rmsd_align_on,
             "missing_policy": self.missing_policy,
             "thresholds": self.thresholds,
+            "path": str(self.path) if self.path else None,
+            "lineage": list(self.lineage),
+            "shadows": str(self.shadows) if self.shadows else None,
         }
 
 
@@ -85,6 +96,14 @@ def builtin_profiles() -> dict[str, Path]:
             name = path.name[len(_BUILTIN_PREFIX) : -len(_BUILTIN_SUFFIX)]
             out.setdefault(name, path)
     return out
+
+
+def shipped_profile_shadowed_by(name: str, path: Path) -> Path | None:
+    """The shipped profile ``name`` if ``path`` is a different file standing in for it."""
+    shipped = PACKAGE_PROFILE_DIR / f"{_BUILTIN_PREFIX}{name}{_BUILTIN_SUFFIX}"
+    if shipped.is_file() and path.resolve() != shipped.resolve():
+        return shipped
+    return None
 
 
 def _resolve(spec: str | Path) -> Path:
@@ -107,6 +126,22 @@ def load_profile(
     """Load a profile by name or path, resolving ``extends:`` chains."""
     path = _resolve(spec)
     resolved = str(path.resolve())
+
+    # Looked up by name and found outside the package: a config/ file is
+    # standing in for a shipped profile. Say so, because the thresholds then
+    # differ from the documented ones without anything on the command line
+    # showing it.
+    shadows = None
+    if not Path(spec).exists():
+        shadows = shipped_profile_shadowed_by(str(spec), path)
+        if shadows is not None:
+            warnings.warn(
+                ProfileShadowWarning(
+                    f"threshold profile '{spec}' comes from {path}, which shadows "
+                    f"the shipped profile {shadows}"
+                ),
+                stacklevel=2,
+            )
     if resolved in _seen:
         chain = " -> ".join(list(_seen) + [resolved])
         raise ValueError(f"Circular 'extends' in threshold profiles: {chain}")
@@ -152,6 +187,7 @@ def load_profile(
         description=str(payload.get("description") or (parent.description if parent else "")),
         path=path,
         lineage=(parent.lineage + [parent.name]) if parent else [],
+        shadows=shadows,
     )
 
     if profile.rmsd_align_on not in {"target", "binder"}:
